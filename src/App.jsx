@@ -378,16 +378,25 @@ POST /:instanceId/messages/read
   "messageId": "3EB0BC..."
 }
 
-9. PUBLICAR ESTADO de WhatsApp (Story)
+9. PUBLICAR ESTADO de WhatsApp (Story)  [Anti-Ban]
 POST /:instanceId/stories
+
+// AUDIENCIA (clave anti-ban):
+//  - Si NO mandas "contacts", el estado se publica a tus CONTACTOS REALES
+//    (quienes ya te han escrito). Así se comporta un teléfono normal.
+//  - Si mandas "contacts", solo esos números lo verán.
+//  - La lista se valida (se descartan grupos/números inválidos), se deduplica
+//    y se limita a 500 destinatarios (evita el patrón de spam que banea).
+//  - Cooldown de 30s entre estados por instancia.
 
 // Tipo TEXTO:
 {
   "token": "TU_TOKEN",
   "type": "text",
   "text": "¡Promo de Pizzas hoy! 🍕",
-  "color": "#6C63FF", // Opcional, color de fondo hex
-  "font": 1          // Opcional, tipografía del 0 al 4
+  "color": "#6C63FF",   // Opcional, color de fondo hex
+  "font": 1,            // Opcional, tipografía del 0 al 4
+  "contacts": ["528110000000", "528120000000"] // Opcional (default: tus contactos)
 }
 
 // Tipo IMAGEN:
@@ -405,6 +414,15 @@ POST /:instanceId/stories
   "video": "https://url.com/clip.mp4", // URL o base64
   "caption": "Descripción del video"
 }
+
+// Respuesta:
+// { "success": true, "status": "published", "id": "3EB0...", "type": "text",
+//   "audience": { "sentTo": 42, "source": "known-contacts",
+//                 "truncated": false, "cap": 500 } }
+
+// 9b. BORRAR un estado publicado
+// DELETE /:instanceId/stories/:statusId
+// { "token": "TU_TOKEN", "contacts": [...] } // mismos contactos que al publicar
 
 === WEBHOOKS PARAMS (ENTRANTES) ===
 
@@ -1159,17 +1177,33 @@ const response = await axios.post('${API_URL}/${instance.id}/messages/read', {
 
                   {apiTab === 'story' && (
                     <>
-                      <h3 style={{marginBottom: '0.5rem', fontSize:'1rem'}}>Publicar WhatsApp Status (Stories)</h3>
-                      <p style={{fontSize:'0.8rem', color:'var(--text-secondary)', marginBottom: '1rem'}}>Soporta Texto con color de fondo dinámico, Fotografías o Videos cortos. Opcionalmente puedes mandar el Array <code>contacts</code> para restringir quién lo puede ver, sino será público.</p>
+                      <h3 style={{marginBottom: '0.5rem', fontSize:'1rem'}}>Publicar WhatsApp Status (Stories) <span style={{fontSize:'0.7rem', color:'#10b981'}}>• Anti-Ban</span></h3>
+                      <p style={{fontSize:'0.8rem', color:'var(--text-secondary)', marginBottom: '0.75rem'}}>Soporta <strong>Texto</strong> (con color de fondo y tipografía), <strong>Imagen</strong> y <strong>Video</strong> cortos.</p>
+                      <p style={{fontSize:'0.8rem', color:'var(--text-secondary)', marginBottom: '1rem'}}><strong>Audiencia (importante):</strong> si omites <code>contacts</code>, el estado se publica automáticamente a tus <strong>contactos reales</strong> (quienes ya te han escrito), igual que un teléfono normal. Si mandas <code>contacts</code>, solo esos números lo verán. El gateway valida y deduplica la lista, descarta grupos/números inválidos, la limita a <strong>500</strong> destinatarios y aplica un <strong>cooldown de 30s</strong> entre estados para proteger el número.</p>
                       <div className="api-code-panel">
 <pre>{`// Publicar una Historia / Estado
 const response = await axios.post('${API_URL}/${instance.id}/stories', {
   token: '${instance.token}',
-  type: 'text', // Opciones: 'text', 'image', 'video'
+  type: 'text',          // 'text' | 'image' | 'video'
   text: '¡Llegaron las nuevas pizzas!🍕',
-  color: '#FF5733', // (Opcional) Fondo en Hexadecimal
-  font: 1 // (Opcional) Tipografía del 0 al 4
-});`}</pre>
+  color: '#FF5733',      // (Opcional) Fondo en Hexadecimal
+  font: 1,               // (Opcional) Tipografía del 0 al 4
+  contacts: []           // (Opcional) Vacío = tus contactos reales
+});
+
+// Imagen:  { type: 'image', image: 'https://.../promo.jpg' | base64, caption: '...' }
+// Video:   { type: 'video', video: 'https://.../clip.mp4'  | base64, caption: '...' }
+
+// Respuesta:
+// {
+//   success: true, status: 'published', id: '3EB0...', type: 'text',
+//   audience: { sentTo: 42, source: 'known-contacts', truncated: false, cap: 500 }
+// }
+
+// Borrar un estado:
+// axios.delete('${API_URL}/${instance.id}/stories/STATUS_ID', {
+//   data: { token: '${instance.token}', contacts: [] }
+// });`}</pre>
                       </div>
                     </>
                   )}
