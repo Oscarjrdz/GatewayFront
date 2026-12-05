@@ -28,7 +28,13 @@ function App() {
   const [allInstances, setAllInstances] = useState([]);
   const [systemInfo, setSystemInfo] = useState(null);
   const [apiTab, setApiTab] = useState('chat');
-  
+
+  // MCP (Grok): config global del conector — token + kill switch. Se resuelve
+  // vía /admin/mcp/config con el MASTER_PASSWORD (igual que el resto del admin).
+  const [mcp, setMcp] = useState(null);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [showMcpToken, setShowMcpToken] = useState(false);
+
   const prevStatusRef = useRef('loading');
 
   useEffect(() => {
@@ -39,6 +45,7 @@ function App() {
       interval = setInterval(checkStatus, 4000);
     } else {
       fetchAllInstances();
+      fetchMcpConfig();
     }
     return () => clearInterval(interval);
   }, [instance]);
@@ -72,6 +79,56 @@ function App() {
       } catch (err) { console.error('Error fetching system info', err); }
       
     } catch (e) { console.error('Error fetching list', e); }
+  };
+
+  // ─── MCP (Grok) ──────────────────────────────────────────────────────────
+  const fetchMcpConfig = async () => {
+    try {
+      const res = await fetch(`${API_URL}/admin/mcp/config?secret=${MASTER_PASSWORD}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setMcp(data);
+    } catch (e) { console.error('Error fetching MCP config', e); }
+  };
+
+  const toggleMcp = async (enabled) => {
+    setMcpBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/mcp/config?secret=${MASTER_PASSWORD}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setMcp(prev => ({ ...prev, enabled: data.enabled }));
+        showToast(`MCP ${data.enabled ? 'activado' : 'desactivado'}`);
+      } else {
+        showToast(data.error || 'No se pudo actualizar el MCP', 'error');
+      }
+    } catch (e) { showToast('Error al actualizar el MCP', 'error'); }
+    setMcpBusy(false);
+  };
+
+  const rotateMcpToken = async () => {
+    if (!window.confirm('¿Rotar el token del MCP? Grok dejará de conectar hasta que actualices el token allá.')) return;
+    setMcpBusy(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/mcp/config?secret=${MASTER_PASSWORD}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'rotate' })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setMcp(prev => ({ ...prev, token: data.token, token_source: 'file' }));
+        setShowMcpToken(true);
+        showToast('Token del MCP rotado');
+      } else {
+        showToast(data.error || 'No se pudo rotar el token', 'error');
+      }
+    } catch (e) { showToast('Error al rotar el token', 'error'); }
+    setMcpBusy(false);
   };
 
   const showToast = (msg, type = 'success') => {
@@ -717,6 +774,87 @@ POST /:instanceId/groups/:groupId/settings
               </div>
             )}
             <button className="btn btn-secondary" style={{marginTop: '1rem'}} onClick={fetchAllInstances}>Recargar Lista</button>
+          </div>
+
+          {/* ─── MCP (Grok): conexión del conector ─────────────────────────── */}
+          <div className="glass-card" style={{margin: '0 auto', width: '100%', border: '1px solid var(--brand-color)'}}>
+            <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem'}}>
+              <div>
+                <h2 style={{margin: 0, color: 'var(--brand-color)'}}>🤖 Conexión MCP (Grok)</h2>
+                <p style={{margin: '0.35rem 0 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)'}}>
+                  Conecta Grok al Gateway para ver, crear, editar, pausar, eliminar y reconectar (QR) instancias.
+                </p>
+              </div>
+              {mcp && (
+                <div style={{display: 'flex', alignItems: 'center', gap: '0.75rem', background: 'rgba(0,0,0,0.2)', padding: '0.5rem 1rem', borderRadius: '8px', border: mcp.enabled ? '1px solid var(--success)' : '1px solid var(--border-color)'}}>
+                  <div style={{width: '10px', height: '10px', borderRadius: '50%', backgroundColor: mcp.enabled ? 'var(--success)' : 'orange'}}></div>
+                  <span style={{fontSize: '0.85rem', fontWeight: 'bold'}}>{mcp.enabled ? 'Activo' : 'Apagado'}</span>
+                </div>
+              )}
+            </div>
+
+            {!mcp ? (
+              <p>Cargando configuración del MCP… (si no aparece, revisa que el Gateway esté actualizado).</p>
+            ) : (
+              <div style={{display: 'flex', flexDirection: 'column', gap: '1.25rem'}}>
+                {/* URL del conector */}
+                <div>
+                  <label style={{fontSize: '0.75rem', textTransform: 'uppercase', color: 'var(--text-secondary)', letterSpacing: '1px', display: 'block', marginBottom: '0.5rem'}}>URL del Conector (Server URL)</label>
+                  <div className="copy-field">
+                    <code title={`${API_URL}/mcp`}>{`${API_URL}/mcp`}</code>
+                    <button onClick={() => copyToClipboard(`${API_URL}/mcp`, 'URL del MCP')} style={{background: 'transparent', border: 'none', color: 'var(--brand-color)', cursor: 'pointer', padding: '2px'}}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Token (Bearer) */}
+                <div>
+                  <label style={{fontSize: '0.75rem', textTransform: 'uppercase', color: 'var(--text-secondary)', letterSpacing: '1px', display: 'block', marginBottom: '0.5rem'}}>
+                    Token de Autenticación (Bearer) {mcp.token_source === 'env (MCP_TOKEN)' && <span style={{color: 'orange'}}>• definido por env MCP_TOKEN</span>}
+                  </label>
+                  <div className="copy-field">
+                    <code title={mcp.token}>{showMcpToken ? mcp.token : '•'.repeat(28)}</code>
+                    <div style={{display: 'flex', gap: '0.25rem'}}>
+                      <button onClick={() => setShowMcpToken(s => !s)} title={showMcpToken ? 'Ocultar' : 'Mostrar'} style={{background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', padding: '2px'}}>
+                        {showMcpToken
+                          ? <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+                          : <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>}
+                      </button>
+                      <button onClick={() => copyToClipboard(mcp.token, 'Token del MCP')} title="Copiar" style={{background: 'transparent', border: 'none', color: 'var(--brand-color)', cursor: 'pointer', padding: '2px'}}>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Header listo para pegar en Grok */}
+                <div>
+                  <label style={{fontSize: '0.75rem', textTransform: 'uppercase', color: 'var(--text-secondary)', letterSpacing: '1px', display: 'block', marginBottom: '0.5rem'}}>Header de Autorización (pégalo en Grok)</label>
+                  <div className="copy-field">
+                    <code title={`Authorization: Bearer ${mcp.token}`}>{showMcpToken ? `Authorization: Bearer ${mcp.token}` : 'Authorization: Bearer ••••••••'}</code>
+                    <button onClick={() => copyToClipboard(`Authorization: Bearer ${mcp.token}`, 'Header de Autorización')} style={{background: 'transparent', border: 'none', color: 'var(--brand-color)', cursor: 'pointer', padding: '2px'}}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Acciones */}
+                <div style={{display: 'flex', gap: '0.75rem', flexWrap: 'wrap', borderTop: '1px solid var(--border-color)', paddingTop: '1.25rem'}}>
+                  <button className="btn btn-secondary" disabled={mcpBusy} onClick={() => toggleMcp(!mcp.enabled)} style={{maxWidth: '220px'}}>
+                    {mcpBusy ? <div className="loader" style={{borderColor: 'rgba(255,255,255,0.4)', borderTopColor: 'white'}}></div> : (mcp.enabled ? 'Apagar MCP' : 'Encender MCP')}
+                  </button>
+                  <button className="btn btn-secondary" disabled={mcpBusy || mcp.token_source === 'env (MCP_TOKEN)'} onClick={rotateMcpToken} style={{maxWidth: '220px'}} title={mcp.token_source === 'env (MCP_TOKEN)' ? 'El token viene de la env MCP_TOKEN; cámbialo allá.' : 'Generar un token nuevo'}>
+                    Rotar Token
+                  </button>
+                  <button className="btn btn-secondary" disabled={mcpBusy} onClick={fetchMcpConfig} style={{maxWidth: '160px'}}>Recargar</button>
+                </div>
+
+                <p style={{margin: 0, fontSize: '0.78rem', color: 'var(--text-secondary)', lineHeight: 1.5}}>
+                  En <strong>grok.com</strong> → <strong>Settings → Connectors → Custom</strong>: pega la <strong>URL del Conector</strong> y agrega el <strong>Header de Autorización</strong> de arriba. Si rotas el token, actualízalo también en Grok.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       ) : (
