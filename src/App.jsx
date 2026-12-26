@@ -20,6 +20,7 @@ function App() {
   // Dashboard States
   const [status, setStatus] = useState('loading');
   const [qrCode, setQrCode] = useState(null);
+  const [forcingQr, setForcingQr] = useState(false); // true mientras se regenera un QR tras "Forzar QR Nuevo"
   const [phoneTo, setPhoneTo] = useState('');
   const [messageBody, setMessageBody] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
@@ -224,6 +225,8 @@ function App() {
         fetchQr();
       } else {
         setQrCode(null);
+        // Ya no estamos en 'qr' (vinculado o reconectando): cerrar el modo "generando".
+        if (data.status === 'authenticated') setForcingQr(false);
       }
 
       if (data.status === 'disconnected' && prevStatusRef.current !== 'disconnected') {
@@ -239,7 +242,10 @@ function App() {
     try {
       const res = await fetch(`${API_URL}/${instance.id}/qr?token=${instance.token}`);
       const data = await res.json();
-      if (data.qr) setQrCode(data.qr);
+      if (data.qr) {
+        setQrCode(data.qr);
+        setForcingQr(false); // llegó el QR nuevo: salir del modo "generando"
+      }
     } catch (e) {}
   };
 
@@ -315,17 +321,38 @@ function App() {
 
   const handleReconnect = async (force = false) => {
     try {
+      if (force) {
+        // El QR actual queda invalidado en el backend al limpiar la sesión:
+        // borrarlo de inmediato para que nadie escanee un QR muerto, y mostrar
+        // el spinner de "generando" hasta que el nuevo llegue.
+        setQrCode(null);
+        setForcingQr(true);
+      }
       showToast(force ? 'Forzando reconexión limpia...' : 'Intentando reconectar...', 'success');
-      await fetch(`${API_URL}/${instance.id}/reconnect`, {
+      const res = await fetch(`${API_URL}/${instance.id}/reconnect`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: instance.token, force })
       });
-      showToast(force ? 'Sesión limpiada — el QR aparecerá en segundos' : 'Reconexión solicitada al servidor');
-      // Wait a moment then check for QR
-      setTimeout(checkStatus, 2000);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      showToast(force ? 'Sesión limpiada — generando QR nuevo...' : 'Reconexión solicitada al servidor');
+      // El nuevo QR tarda unos segundos en emitirse: sondear varias veces en vez
+      // de un solo checkStatus a los 2s (que casi siempre cae en estado 'loading').
+      if (force) {
+        for (let i = 0; i < 8; i++) {
+          await new Promise(r => setTimeout(r, 2000));
+          await checkStatus();
+        }
+        setForcingQr(false);
+      } else {
+        setTimeout(checkStatus, 2000);
+      }
     } catch (err) {
-      showToast('Error al reconectar', 'error');
+      setForcingQr(false);
+      showToast('Error al reconectar: ' + err.message, 'error');
     }
   };
 
@@ -336,6 +363,7 @@ function App() {
     setInstance(null);
     setStatus('loading');
     setQrCode(null);
+    setForcingQr(false);
     setInputId('');
     setInputToken('');
   };
@@ -911,15 +939,20 @@ POST /:instanceId/groups/:groupId/settings
               </div>
             </div>
             
-            {(status === 'qr' || status === 'loading') && (
+            {(status === 'qr' || status === 'loading' || forcingQr) && (
               <div className="qr-container">
-                {qrCode ? (
+                {qrCode && !forcingQr ? (
                   <>
                     <img src={qrCode} alt="WhatsApp QR Code" />
                     <p style={{textAlign: 'center', fontSize: '0.8rem', marginTop: '1rem'}}>Abre WhatsApp en tu celular y escanea para vincular.</p>
                   </>
                 ) : (
-                  <div className="loader" style={{width: '40px', height: '40px', borderTopColor: 'var(--brand-color)'}}></div>
+                  <>
+                    <div className="loader" style={{width: '40px', height: '40px', borderTopColor: 'var(--brand-color)'}}></div>
+                    {forcingQr && (
+                      <p style={{textAlign: 'center', fontSize: '0.8rem', marginTop: '1rem', color: '#f59e0b'}}>Generando QR nuevo… no escanees todavía.</p>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -932,35 +965,38 @@ POST /:instanceId/groups/:groupId/settings
               </div>
             )}
             
-            {(status === 'disconnected' || status === 'qr') && (
+            {(status === 'disconnected' || status === 'qr' || status === 'loading' || forcingQr) && (
               <div style={{display: 'flex', flexDirection: 'column', gap: '8px', marginTop: status === 'disconnected' ? 'auto' : '0'}}>
-                {status === 'disconnected' && (
-                  <button 
-                    onClick={() => handleReconnect(false)} 
-                    className="btn" 
+                {status === 'disconnected' && !forcingQr && (
+                  <button
+                    onClick={() => handleReconnect(false)}
+                    className="btn"
                     style={{
-                      background: 'var(--primary-color, rgb(59, 130, 246))', 
-                      color: 'white', 
-                      paddingTop:'0.75rem', 
+                      background: 'var(--primary-color, rgb(59, 130, 246))',
+                      color: 'white',
+                      paddingTop:'0.75rem',
                       paddingBottom:'0.75rem'
                     }}
                   >
                     🔄 Reconectar
                   </button>
                 )}
-                <button 
-                  onClick={() => handleReconnect(true)} 
-                  className="btn" 
+                <button
+                  onClick={() => handleReconnect(true)}
+                  className="btn"
+                  disabled={forcingQr}
                   style={{
-                    background: 'rgba(245, 158, 11, 0.15)', 
+                    background: 'rgba(245, 158, 11, 0.15)',
                     border: '1px solid rgba(245, 158, 11, 0.5)',
-                    color: '#f59e0b', 
-                    paddingTop:'0.65rem', 
+                    color: '#f59e0b',
+                    paddingTop:'0.65rem',
                     paddingBottom:'0.65rem',
-                    fontSize: '0.82rem'
+                    fontSize: '0.82rem',
+                    opacity: forcingQr ? 0.6 : 1,
+                    cursor: forcingQr ? 'not-allowed' : 'pointer'
                   }}
                 >
-                  ⚡ Forzar QR Nuevo (Limpiar Sesión)
+                  {forcingQr ? '⏳ Generando QR…' : '⚡ Forzar QR Nuevo (Limpiar Sesión)'}
                 </button>
               </div>
             )}
